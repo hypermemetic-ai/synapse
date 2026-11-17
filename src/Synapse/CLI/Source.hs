@@ -25,6 +25,7 @@ module Synapse.CLI.Source
   , mkSourceEnv
   , expandSources
   , expandValue
+  , sourcePath
   , stdinWasRead
   , renderSourceError
   ) where
@@ -92,15 +93,25 @@ expandSources env = go []
 -- | One value: @-@ is stdin, @\@\@x@ is the literal @\@x@, @\@path@ is that
 -- file, anything else is itself.
 expandValue :: SourceEnv -> Text -> Text -> IO (Either SourceError Text)
-expandValue env@SourceEnv{..} key val
+expandValue env key val
   | val == "-" = Right <$> readStdinOnce env
   | "@@" `T.isPrefixOf` val = pure (Right (T.drop 1 val))
-  | Just path <- T.stripPrefix "@" val, not (T.null path) = do
-      r <- try (BS.readFile (resolve path)) :: IO (Either IOException BS.ByteString)
+  | Just file <- sourcePath env val = do
+      r <- try (BS.readFile file) :: IO (Either IOException BS.ByteString)
       pure $ case r of
         Left e -> Left SourceUnreadable { seKey = key, seSource = val, seWhy = T.pack (ioeGetErrorString e) }
         Right bytes -> Right (decode bytes)
   | otherwise = pure (Right val)
+
+-- | The file a value names (@\@path@): where 'expandValue' reads it from —
+-- @~/@ the home directory, a relative path under the working directory.
+-- 'Nothing' for a value that is itself: no leading @\@@, the literal
+-- @\@\@x@, a lone @\@@. @--watch@ follows exactly these files.
+sourcePath :: SourceEnv -> Text -> Maybe FilePath
+sourcePath SourceEnv{..} val
+  | "@@" `T.isPrefixOf` val = Nothing
+  | Just path <- T.stripPrefix "@" val, not (T.null path) = Just (resolve path)
+  | otherwise = Nothing
   where
     resolve p = case (T.unpack p, seHome) of
       ('~' : '/' : rest, Just home) -> home </> rest

@@ -1,5 +1,25 @@
 # Changelog for plexus-synapse
 
+## 4.2.0
+
+A call follows the files it reads (SYNAPSE-43, SYNAPSE-44).
+
+### Added
+
+- **`--watch`** (SYNAPSE-43): the call is made at once and again each time a
+  file it reads with `@FILE` changes — the command as written, run again as
+  a process of its own, the files read anew. stderr says what changed, how
+  the call ended, how long it took and how long after the save its answer
+  was whole; stdout carries the answers alone. A truncate and its write are
+  one call; changes during a call are one more call; a failing call ends
+  nothing; Ctrl-C ends it, 130. Refused, 2, for a command that reads no
+  file or reads stdin. `Synapse.Watch`; test: `watch-test` (25).
+- **A record in a list, a field a flag** (SYNAPSE-44): `--sources.name
+  clock --sources.source @clock.svelte` is one record of the list
+  `sources`, built by the record's type; a field given again begins the
+  next record. So a field of a record can come from a file. Before, a
+  dotted key into a list was refused. Test: `parse-test` (84).
+
 ## 4.1.1
 
 synapse steps into a schema's slots (NEST-21, SYNAPSE-41). Requires

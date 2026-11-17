@@ -13,7 +13,7 @@ an `echo` activation, on `ws://127.0.0.1:4444`.
 ## Install
 
 The package is `plexus-synapse` and its executable is `synapse`. It builds
-with GHC 9.8.4 and cabal. Version 4.1.1 builds from this repository, with
+with GHC 9.8.4 and cabal. Version 4.2.0 builds from this repository, with
 [plexus-protocol](https://github.com/hypermemetic-ai/plexus-protocol) 0.8
 checked out beside it:
 

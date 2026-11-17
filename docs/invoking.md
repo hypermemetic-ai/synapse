@@ -67,6 +67,41 @@ synapse reads each flag by its parameter's type.
 - `~/` and a relative path after `@` resolve as the shell's would. A file
   that cannot be read is a refusal that names the flag and the path.
 
+## Following a file: `--watch`
+
+`--watch`, one of synapse's own options (before the service's name), makes
+the call at once and again each time a file it reads with `@` changes:
+
+```
+synapse --watch -P 4460 menger ui author --bundle notes \
+  --sources.name clock --sources.profile svelte/1 --sources.source @clock.svelte
+```
+
+```
+synapse: watching clock.svelte — the call is made now, and again on every change; Ctrl-C ends it
+synapse: #1 the call as it stands: answered in 507 ms
+synapse: #2 clock.svelte changed: answered in 1125 ms, 1157 ms after the save
+```
+
+- Each call is the command as written, run again as a process of its own
+  with the files read anew: the answer, the exit code and `-o FILE` are
+  those of the call run by hand. The connection is the holder's, so a call
+  is still one round trip.
+- A file is looked at every 20 ms and read once it has stood still for 15
+  ms: a truncate and the write after it are one call, and a save by rename
+  is seen like any other.
+- Changes that arrive while a call runs are one more call when it ends,
+  however many they were.
+- A call that fails ends nothing; the next change is the next call. A call
+  that exits 0 is said `answered`: what a service refuses in band (a source
+  that does not compile) is an answer, printed like any other.
+- stdout carries the answers alone. What the watch says goes to stderr:
+  what it follows, then for each call the file that changed, how it ended,
+  how long it took and how long after the save that was.
+- Refused with 2, nothing called: a command that reads no file, one that
+  reads stdin (`--flag -`), and anything that is not a call to a service.
+- It is no faster than the method it calls: a save is one call.
+
 ## Path parameters
 
 A parameter named `path`, `working_dir`, `output_dir`, `file_path`, `dir`,
@@ -110,6 +145,18 @@ contains a comma needs its quotes protected by single quotes.
 | `--flag a,b,c,e` | `a,b,c,e`: four elements |
 | `--flag "a,b,c,d","e,f,g"` | `a,b,c,d,e,f,g`: seven elements |
 | `--flag '"a,b,c,d","e,f,g"'` | `"a,b,c,d","e,f,g"`: two elements |
+
+A list of records takes one record a field a flag, each field typed by the
+record's type, so a field can come from a file:
+
+```
+--sources.name clock --sources.profile svelte/1 --sources.source @clock.svelte
+```
+
+A field given a second time begins the next record (`--links.id a
+--links.kind blocks --links.id b --links.kind relates` is two). A record
+missing a required field is refused, naming it. A whole value
+(`--sources '{…}'`) keeps its place among them.
 
 ## The whole params object: `-p`
 

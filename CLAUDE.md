@@ -86,6 +86,25 @@ Arguments are derived from JSON Schema. The CLI accepts simple values:
 - Values that begin with dashes (a markdown body with frontmatter): `--body @body.md`, `--body "$(cat body.md)"` or `--body="$(cat body.md)"`; a flag that takes a value takes the next argument whatever it begins with (see README "Flag values")
 - Lists of scalars: `--tags a,b,c` or `--tags a --tags b`; an element containing a comma is double-quoted, with the quotes protected from the shell: `--tags '"a,b",c'` (see README "Lists")
 - Raw JSON override: `-p '{"custom": "params"}'`
+- A record in a list, a field a flag (SYNAPSE-44, 4.2.0): `--sources.name clock --sources.profile svelte/1 --sources.source @clock.svelte`; a field given again begins the next record
+
+## Following a file: `--watch` (SYNAPSE-43, 4.2.0)
+
+`synapse --watch … METHOD --flag @FILE` makes the call at once and again
+each time a file it reads with `@` changes (`-p @FILE` too). Each call is
+this binary run again with the same arguments less `--watch`
+(`Watch.childArgs`, `Watch.runWatch`), so it is the call by hand: its
+answer on stdout, its exit code, its `-o FILE`; `main` starts the watch
+before `-o` takes stdout. The files are the values `Source.sourcePath`
+resolves (`Watch.watchedFiles`: taken from the raw arguments, before the
+method is known); each is polled every 20 ms (modification time and size,
+`Watch.stampOf`) and read after 15 ms still (`Watch.awaitChange`); changes
+during a call are one more call. stderr says each call (`Watch.reportLine`:
+`#2 clock.svelte changed: answered in 1125 ms, 1157 ms after the save`);
+exit 0 is "answered", an in-band refusal being an answer. Refused, 2: no
+`@FILE`, a stdin value, a meta-command. Ctrl-C: 130. `test/WatchSpec.hs`
+(watch-test): the parts in process and the built synapse against the mock.
+docs/invoking.md "Following a file".
 
 ## wss (SCAFFOLD-21, 3.15.0)
 

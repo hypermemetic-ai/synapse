@@ -30,7 +30,7 @@ import qualified Data.Text.IO as TIO
 import qualified Data.Text.Encoding as TE
 import Options.Applicative
 import qualified Options.Applicative.Help.Pretty as Pretty
-import System.Environment (getEnvironment)
+import System.Environment (getArgs, getEnvironment)
 import Data.Version (showVersion)
 import qualified Paths_plexus_synapse as Meta
 import System.Directory (getHomeDirectory)
@@ -78,6 +78,7 @@ import Synapse.Deprecation (emitActivationWarning, emitMethodWarning)
 import Synapse.Transport
 import Synapse.CLI.Transform (TransformEnv(..), mkTransformEnv, transformParams, defaultTransformers, injectBooleanDefaults, injectSmartDefaults)
 import Synapse.CLI.Source (SourceEnv, mkSourceEnv, expandSources, expandValue, stdinWasRead, renderSourceError)
+import qualified Synapse.Watch as Watch
 import Synapse.IR.Builder (buildIR)
 import Synapse.Renderer (RendererConfig, defaultRendererConfig, renderItem, prettyValue, withMethodPath)
 import System.Directory (createDirectoryIfMissing, doesFileExist, getHomeDirectory)
@@ -142,6 +143,7 @@ data SynapseOpts = SynapseOpts
   , soNoHold        :: Bool          -- ^ SYNAPSE-28: no connection held between runs
   , soHoldFor       :: Maybe Text    -- ^ SYNAPSE-28: how long the holder waits with nothing to do (10m)
   , soOutput        :: Maybe FilePath  -- ^ SYNAPSE-39: -o FILE, the answer written to FILE whole (- = stdout)
+  , soWatch         :: Bool          -- ^ --watch: the call made again on every change of a file it reads
   }
   deriving Show
 
@@ -401,9 +403,30 @@ main = Reconnect.exitOnClosedOutput $ do
   args0 <- execParser argsInfo
   -- SYNAPSE-28: the connection holder a run started (synapse _hold …)
   when (argBackend args0 == Just "_hold") $ runHold (argPath args0)
+  -- --watch: the call made again on every change of a file it reads, each
+  -- call a run of its own — so before -o takes stdout: every call writes
+  -- FILE whole itself
+  when (soWatch (argOpts args0)) $ runWatched args0
   -- SYNAPSE-39: -o FILE — stdout is FILE's temporary file from here on,
   -- renamed into place when the run ends with 0
   Output.withOutputFile (soOutput (argOpts args0)) (runArgs args0)
+
+-- | @--watch@ ("Synapse.Watch"): what the command reads from files is
+-- followed, and the command run again (without @--watch@) on every change.
+-- Refused, 2, for anything that is not a call to a service, and for a call
+-- with nothing to follow.
+runWatched :: Args -> IO ()
+runWatched args = do
+  let refuse m = hPutStrLn stderr ("synapse: " <> T.unpack m) >> exitWith (ExitFailure 2)
+  case argBackend args of
+    Nothing -> refuse "--watch is for a call: a service, a method, and a value read from a file (@FILE)"
+    Just b | "_" `T.isPrefixOf` b -> refuse ("--watch is for a call to a service, not " <> b)
+    _ -> pure ()
+  te <- mkTransformEnv
+  env <- mkSourceEnv (teCwd te) (teHome te)
+  case Watch.watchedFiles env (soParams (argOpts args)) (argPath args) of
+    Left why -> refuse (Watch.renderRefusal why)
+    Right files -> getArgs >>= Watch.runWatch files . Watch.childArgs
 
 -- | The run, once the arguments are read (and stdout is where -o put it).
 runArgs :: Args -> IO ()
@@ -1736,6 +1759,14 @@ metaCommands =
       , "                      @text. -p @params.json and -p - take the whole object the"
       , "                      same way. No argument then carries the value, so a body"
       , "                      can be as large as the backend accepts"
+      , "  --list.field VALUE  one record of a list, a field a flag: --sources.name clock"
+      , "                      --sources.source @clock.svelte; a field given again"
+      , "                      begins the next record"
+      , ""
+      , "Following a file (before the backend):"
+      , "  --watch             the call is made now, and again each time a file it reads"
+      , "                      with @FILE changes; stderr says what changed and how long"
+      , "                      after the save the answer was whole; Ctrl-C ends it"
       , ""
       , "Where the service is (before the backend):"
       , "  -P PORT / -H HOST   plain ws://HOST:PORT/ (default 127.0.0.1:4444, the registry)"
@@ -2169,6 +2200,9 @@ optsParser = do
   soHoldFor <- optional $ T.pack <$> strOption
     ( long "hold-for" <> metavar "DURATION"
    <> help "How long the connection holder keeps the signed-in socket open with nothing to do (10m, 90s, 1h; else SYNAPSE_HOLD_FOR, else 10m)" )
+  soWatch <- switch
+    ( long "watch"
+   <> help "Make the call now, and again each time a file it reads (--flag @FILE, -p @FILE) changes: the command as written, the file read anew; what changed, how the call ended and how long after the save are said on stderr; Ctrl-C ends it" )
   soOutput <- optional $ strOption
     ( long "output" <> short 'o' <> metavar "FILE"
    <> help "Write the answer to FILE, not stdout: whole, in the same form (-j lines with -j), renamed into place when the call succeeds (a failed call leaves no FILE); 0600; a stream's items appended as they come; - is stdout" )

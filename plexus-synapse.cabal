@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               plexus-synapse
-version:            4.1.1
+version:            4.2.0
 synopsis:           Schema-driven CLI for Plexus RPC servers
 description:        Synapse is the command-line frontend for Plexus RPC. It discovers a
                     server's methods at runtime and builds its commands, help text,
@@ -96,6 +96,7 @@ library
     Synapse.Auth.Loopback
     Synapse.Hold
     Synapse.Input
+    Synapse.Watch
     Synapse.SchemaStore
   other-modules:    Paths_plexus_synapse
   autogen-modules:  Paths_plexus_synapse
@@ -787,6 +788,40 @@ test-suite output-test
   build-tool-depends: plexus-synapse:synapse
   build-depends:
     base >= 4.17 && < 5,
+    aeson >= 2.2 && < 2.3,
+    bytestring >= 0.11 && < 0.13,
+    containers >= 0.6 && < 0.8,
+    directory >= 1.3 && < 1.4,
+    filepath >= 1.4 && < 1.6,
+    network >= 3.1 && < 3.3,
+    process >= 1.6 && < 1.7,
+    temporary >= 1.3 && < 1.4,
+    text >= 2.0 && < 2.2,
+    unix >= 2.7 && < 2.9,
+    vector >= 0.12 && < 0.14,
+    websockets >= 0.13 && < 0.14,
+    hspec >= 2.10 && < 2.12
+  hs-source-dirs:   test
+  default-language: GHC2021
+  default-extensions:
+    OverloadedStrings
+  ghc-options:      -threaded
+
+test-suite watch-test
+  -- synapse --watch: Synapse.Watch's own parts (which files a command
+  -- reads, the two commands that cannot be watched, the wait for a change:
+  -- a write, a truncate and its write, a save by rename, a file gone and
+  -- back), and the built synapse against the mock service — the call at
+  -- once and again on a change with the new contents, answers alone on
+  -- stdout, a failing call that ends nothing, -o FILE whole per call, the
+  -- refusals, Ctrl-C 130.
+  type:             exitcode-stdio-1.0
+  main-is:          WatchSpec.hs
+  other-modules:    MockService, Plexus07
+  build-tool-depends: plexus-synapse:synapse
+  build-depends:
+    base >= 4.17 && < 5,
+    plexus-synapse,
     aeson >= 2.2 && < 2.3,
     bytestring >= 0.11 && < 0.13,
     containers >= 0.6 && < 0.8,
