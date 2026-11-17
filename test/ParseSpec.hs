@@ -207,6 +207,42 @@ main = hspec $ do
         parseParams listIR method [("blocked_by", "\"a,b"), ("title", "t")]
           `shouldBe` Left [MalformedListValue "blocked_by" "\"a,b" "a quoted element has no closing quote"]
 
+  describe "a list of records, a field a flag (--links.id a --links.kind b)" $ do
+    let links = listParam "links" (RefArray (named "Link"))
+        link i k = object [(K.fromText "id", String i), (K.fromText "kind", String k)]
+        build = buildParamValue listIR links
+
+    it "dotted flags are one record, built by the element's type" $
+      build [("id", "a"), ("kind", "blocks")] `shouldBe` arr [link "a" "blocks"]
+
+    it "a field given a second time begins the next record" $
+      build [("id", "a"), ("kind", "blocks"), ("id", "b"), ("kind", "relates")]
+        `shouldBe` arr [link "a" "blocks", link "b" "relates"]
+
+    it "the fields of a record may come in any order" $
+      build [("kind", "blocks"), ("id", "a"), ("kind", "relates"), ("id", "b")]
+        `shouldBe` arr [link "a" "blocks", link "b" "relates"]
+
+    it "a whole value and a record keep the order they were written in" $
+      build [("id", "a"), ("kind", "blocks"), ("", "{\"id\":\"b\"}"), ("id", "c"), ("kind", "relates")]
+        `shouldBe` arr [link "a" "blocks", String "{\"id\":\"b\"}", link "c" "relates"]
+
+    it "a record missing a required field is refused, naming it" $
+      build [("id", "a")] `shouldBe` Left (MissingRequired "links.kind")
+
+    it "an optional list of records is built the same way" $
+      buildParamValue listIR (listParam "links" (RefOptional (RefArray (named "Link")))) [("id", "a"), ("kind", "k")]
+        `shouldBe` arr [link "a" "k"]
+
+    it "a list with no value at all is still refused" $
+      build [] `shouldBe` Left (InvalidValue "links" "array requires at least one value")
+
+    it "from the command line: a field's value is the next argument, whatever it begins with" $ do
+      let method = methodWith [links]
+          (_, _, flags, _) = parsePathAndParams ["t", "create", "--links.id", "--dashed", "--links.kind", "@@at"]
+      (pairFlags listIR method flags >>= parseParams listIR method)
+        `shouldBe` Right (object [(K.fromText "links", Array (V.fromList [link "--dashed" "@@at"]))])
+
   describe "help for list parameters" $ do
     it "a list of scalars names the comma form" $
       renderParamHelp listIR (listParam "blocked_by" (RefOptional (RefArray (RefPrimitive "string" Nothing))))
