@@ -234,6 +234,8 @@ flagArity ir method key = case T.splitOn "." key of
 fieldType :: IR -> TypeRef -> Text -> Maybe TypeRef
 fieldType ir ref name = case ref of
   RefOptional inner -> fieldType ir inner name
+  -- a list of records: the field is one record's (--sources.name)
+  RefArray inner -> fieldType ir inner name
   RefNamed qn -> case tdKind <$> Map.lookup (qualifiedNameFull qn) (irTypes ir) of
     Just (KindStruct fields) -> fdType <$> find ((== name) . fdName) fields
     Just (KindEnum _ variants _) -> fdType <$> find ((== name) . fdName) (concatMap vdFields variants)
@@ -372,17 +374,23 @@ buildParamValue ir param kvs = case pdType param of
 
   RefArray innerType ->
     -- Collect all repeated --key value entries; for a list of scalars each
-    -- entry is itself a comma-separated record (objects/lists/any stay whole)
-    let rawValues = [val | ("", val) <- kvs]
-        elements val
+    -- entry is itself a comma-separated record (objects/lists/any stay whole).
+    -- A record of the list may also be written a field a flag
+    -- (--sources.name clock --sources.source @clock.svelte), which is how
+    -- one of its fields is read from a file: the record is built by the
+    -- element's type, as a nested parameter is, and a field given a second
+    -- time begins the next record. Records and whole values keep the order
+    -- they were written in.
+    let elements val
           | isScalarElement ir innerType =
               either (Left . MalformedListValue (pdName param) val) Right (splitListValue val)
           | otherwise = Right [val]
-    in if null rawValues
+        built = \case
+          Left val -> map (buildTypedValue ir innerType) <$> elements val
+          Right fields -> (: []) <$> buildParamValue ir param { pdType = innerType } fields
+    in if null kvs
        then Left $ InvalidValue (pdName param) "array requires at least one value"
-       else do
-         values <- concat <$> traverse elements rawValues
-         Right $ Array $ V.fromList $ map (buildTypedValue ir innerType) values
+       else Array . V.fromList . concat <$> traverse built (listPieces kvs)
 
   RefJson ->
     -- Dynamic type, try to parse as JSON or use as string
@@ -405,6 +413,21 @@ buildParamValue ir param kvs = case pdType param of
     wholeJson = case lookup "" kvs of
       Just val -> Right $ inferValue val
       Nothing -> Left $ InvalidValue (pdName param) "pass the value as JSON (or the whole params with -p)"
+
+-- | A list's flags in the order they were written: a whole value
+-- (@--sources '{…}'@, 'Left') or one record's fields (@--sources.name a
+-- --sources.source b@, 'Right'). A record ends at a whole value and where a
+-- field is given a second time, which begins the next.
+listPieces :: [(Text, Text)] -> [Either Text [(Text, Text)]]
+listPieces = go []
+  where
+    go cur [] = flush cur
+    go cur (("", val) : rest) = flush cur ++ Left val : go [] rest
+    go cur (kv@(k, _) : rest)
+      | k `elem` map fst cur = flush cur ++ go [kv] rest
+      | otherwise = go (cur ++ [kv]) rest
+    flush [] = []
+    flush cur = [Right cur]
 
 -- | Build value from a TypeDef
 buildFromTypeDef :: IR -> Text -> TypeDef -> [(Text, Text)] -> Either ParseError Value
