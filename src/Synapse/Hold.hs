@@ -96,6 +96,7 @@ import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import Data.Text.Encoding.Error (lenientDecode)
 import Text.Read (readMaybe)
 import Foreign.C.Error (Errno(..), eAGAIN, throwErrnoIfMinus1RetryMayBlock_)
 import Foreign.C.Types (CInt(..))
@@ -106,9 +107,9 @@ import qualified Network.Socket.ByteString as NB
 import qualified Streaming.Prelude as S
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, getTemporaryDirectory, makeAbsolute, removeFile)
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
-import System.Exit (exitSuccess)
+import System.Exit (ExitCode(..), exitSuccess)
 import System.FilePath ((</>), takeDirectory)
-import System.IO (hClose, IOMode(..), openFile)
+import System.IO (IOMode(..), hClose, hPutStrLn, openFile, stderr, withBinaryFile)
 import System.Posix.Files (setFileMode, getFileStatus, fileID, fileOwner, fileMode)
 import Data.Bits ((.&.))
 import System.Posix.IO (closeFd, createFile)
@@ -1012,7 +1013,7 @@ replaceHolder path holdFor ours = void $ (try :: IO a -> IO (Either SomeExceptio
           rd <- newLineReader s
           timeout 5000000 (readLine rd)
         case drained of
-          Right (Just (Just _)) -> void (spawnHolder path holdFor)
+          Right (Just (Just _)) -> void (spawnHolder path holdFor `catch` holderIOError path)
           Left (_ :: SomeException) -> pure ()
           _ -> pure ()
       _ -> pure ()
@@ -1021,7 +1022,9 @@ replaceHolder path holdFor ours = void $ (try :: IO a -> IO (Either SomeExceptio
 -- @$XDG_RUNTIME_DIR/synapse/holder-6.sock@ (a temporary directory of the
 -- user's own without one) — one per user and 'holdProtocol'.
 holderSocketPath :: IO FilePath
-holderSocketPath = (</> ("holder-" <> show holdProtocol <> ".sock")) <$> runtimeDir
+holderSocketPath = do
+  dir <- runtimeDir >>= makeAbsolute  -- the helper starts in /
+  pure (dir </> ("holder-" <> show holdProtocol <> ".sock"))
 
 runtimeDir :: IO FilePath
 runtimeDir = do
@@ -1047,38 +1050,50 @@ ensureHolder path holdFor = do
 -- | Start a holder at the socket and wait for it (the socket's lock held).
 spawnHolder :: FilePath -> Double -> IO Bool
 spawnHolder path holdFor = do
-      removeIfExists path
-      exe <- getExecutablePath
-      devnull <- openFile "/dev/null" ReadWriteMode
-      logH <- openFile (path <> ".log") WriteMode
-      setFileMode (path <> ".log") 0o600
-      procfs <- doesDirectoryExist "/proc/self/fd"
-      -- SYNAPSE-40: the one holder outlives the run that starts it, so it
-      -- takes nothing of that run's it does not need: not its directory (a
-      -- worktree it would keep in use), nor a secret in its environment
-      env <- filter ((`notElem` notForTheHolder) . fst) <$> getEnvironment
-      let args = ["_hold", "--socket", path, "--hold-for", show holdFor]
-          -- the holder keeps nothing of the run's but its own socket: every
-          -- descriptor past stderr is closed before it starts. close_fds
-          -- closes each one the limit allows (a million here: 0.3 s); on
-          -- Linux, a shell closes only those /proc says are open, then execs
-          spawn
-            | procfs = (proc "/bin/sh" (["-c", closeOpenFds, "synapse-hold", exe] ++ args)) { close_fds = False }
-            | otherwise = (proc exe args) { close_fds = True }
-      (_, _, _, ph) <- createProcess spawn
+  removeIfExists path
+  exe <- getExecutablePath
+  procfs <- doesDirectoryExist "/proc/self/fd"
+  -- The holder outlives this run. Leave its directory and credentials behind.
+  env <- filter ((`notElem` notForTheHolder) . fst) <$> getEnvironment
+  let args = ["_hold", "--socket", path, "--hold-for", show holdFor]
+      -- On Linux close just the open descriptors instead of scanning up to
+      -- the descriptor limit (a million here).
+      spawn
+        | procfs = (proc "/bin/sh" (["-c", closeOpenFds, "synapse-hold", exe] ++ args)) { close_fds = False }
+        | otherwise = (proc exe args) { close_fds = True }
+      logPath = path <> ".log"
+  (_, _, _, ph) <- bracket (openFile "/dev/null" ReadWriteMode) hClose $ \devnull ->
+    bracket (openFile logPath WriteMode) hClose $ \logH -> do
+      setFileMode logPath 0o600
+      createProcess spawn
         { std_in = UseHandle devnull, std_out = UseHandle devnull, std_err = UseHandle logH
         , new_session = True, cwd = Just "/", env = Just env }
-      hClose devnull
-      hClose logH
-      let wait (0 :: Int) = pure False
-          wait n = do
-            ok <- answers path
-            if ok then pure True else do
-              ended <- getProcessExitCode ph
-              case ended of
-                Just _ -> pure False
-                Nothing -> threadDelay 5000 >> wait (n - 1)
-      wait 600   -- 3 s
+  let wait (0 :: Int) = holderFailed path ("timed out waiting for the socket (see " <> logPath <> ")")
+      wait n = do
+        ok <- answers path
+        if ok then pure True else do
+          ended <- getProcessExitCode ph
+          case ended of
+            Just code -> do
+              detail <- withBinaryFile logPath ReadMode (\h -> T.stripEnd . TE.decodeUtf8With lenientDecode <$> BS.hGet h 4096)
+                `catch` \(_ :: IOException) -> pure ""
+              let status = case code of
+                    ExitSuccess -> 0
+                    ExitFailure n -> n
+              holderFailed path ("exited with status " <> show status <> " (see " <> logPath <> ")"
+                <> if T.null detail then "" else "\n" <> T.unpack detail)
+            Nothing -> threadDelay 5000 >> wait (n - 1)
+  wait 600   -- 3 s
+
+-- Startup is optional. Report local failures before the caller tries the service
+-- directly, even if that call subsequently fails during discovery.
+holderIOError :: FilePath -> IOException -> IO Bool
+holderIOError path = holderFailed path . displayException
+
+holderFailed :: FilePath -> String -> IO Bool
+holderFailed path reason = do
+  hPutStrLn stderr ("synapse: could not start _hold for " <> path <> ": " <> reason)
+  pure False
 
 -- | What a run may carry in its environment that the holder must not take:
 -- a key's seed, a session, a token (the holder signs nothing in; every
@@ -1092,7 +1107,7 @@ notForTheHolder = ["PLEXUS_KEY", "PLEXUS_SESSION", "SYNAPSE_TOKEN", "PLEXUS_KEEP
 closeOpenFds :: String
 closeOpenFds = concat
   [ "for f in /proc/$$/fd/*; do n=${f##*/}; "
-  , "case $n in 0|1|2|*[!0-9]*) ;; *) eval \"exec $n>&-\" 2>/dev/null ;; esac; done; "
+  , "case $n in 0|1|2|*[!0-9]*) ;; *) eval \"exec $n>&-\" ;; esac; done; "
   , "exec \"$@\"" ]
 
 -- | Does a holder accept on the socket? One whose queue is full (EAGAIN
@@ -1145,7 +1160,11 @@ routedCall ro mux broken agents replaced cfg half onSub method params onItem = d
   -- and the path short enough for a unix socket (107 bytes)
   let path = roSocket ro
       fits = BS.length (TE.encodeUtf8 (T.pack path)) < 108
-  ours <- if fits then maybe (pure False) (const (dirIsOurs (takeDirectory path))) agent else pure False
+  ours <- case agent of
+    Just _ | fits -> dirIsOurs (takeDirectory path) `catch` \e -> do
+      writeIORef broken True
+      holderIOError path e
+    _ -> pure False
   case agent of
     Just a | ours -> do
       seen <- newIORef Nothing
@@ -1163,7 +1182,7 @@ routedCall ro mux broken agents replaced cfg half onSub method params onItem = d
       case r of
         Right () -> newer
         Left (HolderGone _) -> do
-          ok <- ensureHolder path (roHoldFor ro)
+          ok <- ensureHolder path (roHoldFor ro) `catch` holderIOError path
           if not ok then local' else do
             r' <- try via
             case r' of
@@ -1195,12 +1214,10 @@ withLock lockPath act = do
 -- | The directory exists, is this user's, and no one else may enter it.
 dirIsOurs :: FilePath -> IO Bool
 dirIsOurs dir = do
-  r <- try $ do
-    privateDir dir
-    st <- getFileStatus dir
-    uid <- getRealUserID
-    pure (fileOwner st == uid && (fileMode st .&. 0o077) == 0)
-  pure (either (\(_ :: SomeException) -> False) id r)
+  privateDir dir
+  st <- getFileStatus dir
+  uid <- getRealUserID
+  pure (fileOwner st == uid && (fileMode st .&. 0o077) == 0)
 
 privateDir :: FilePath -> IO ()
 privateDir dir = do

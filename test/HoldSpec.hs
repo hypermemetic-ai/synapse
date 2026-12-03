@@ -49,6 +49,7 @@ import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode(..))
 import System.FilePath ((</>), takeFileName)
 import System.IO.Temp (withSystemTempDirectory)
+import System.Posix.Files (setFileMode)
 import System.Posix.Signals (signalProcess, sigKILL, sigTERM)
 import System.Process (CreateProcess(..), proc, readCreateProcessWithExitCode)
 import Data.Version (showVersion)
@@ -554,6 +555,31 @@ oneHolderSpec exe = do
       version <$> askStatus old `shouldReturn` Right "3.17.4"
       fmap heldOf <$> askStatus old `shouldReturn` Right []
       doesFileExist (dir </> "run" </> "synapse" </> ("holder-" <> show Hold.holdProtocol <> ".sock")) `shouldReturn` True
+
+  forM_ [("", "bind"), (".log", "directory")] $ \(suffix, cause) ->
+    it ("reports the local " <> cause <> " error and completes the call directly") $
+      withHome [] $ \dir env -> withMockService todaysService $ \port -> do
+        let runtime = dir </> "run" </> "synapse"
+            sock = runtime </> ("holder-" <> show Hold.holdProtocol <> ".sock")
+        createDirectoryIfMissing True (sock <> suffix)
+        setFileMode runtime 0o700
+        (code, out, err) <- runIn exe env [] port
+        code `shouldBe` ExitSuccess
+        out `shouldContain` "MENGER-12"
+        let warnings = filter (isPrefixOf ("synapse: could not start _hold for " <> sock)) (lines err)
+        length warnings `shouldBe` 1
+        err `shouldContain` (sock <> ".log")
+        err `shouldContain` cause
+
+  it "resolves a relative runtime directory before the helper changes to /" $
+    withHome [] $ \dir env -> withMockService todaysService $ \port -> do
+      let relative = ("XDG_RUNTIME_DIR", "run") : filter ((/= "XDG_RUNTIME_DIR") . fst) env
+      (code, out, err) <- readCreateProcessWithExitCode
+        (proc exe ["-P", show port, "menger", "tickets", "get", "--id", "MENGER-12"])
+          { env = Just relative, cwd = Just dir } ""
+      (code, err) `shouldBe` (ExitSuccess, "")
+      out `shouldContain` "MENGER-12"
+      fmap (map fst . heldOf) <$> holderStatusIn dir `shouldReturn` Right [port]
 
   it "starts its holder in /, without the run's keepalive or secrets" $
     withHome [("PLEXUS_KEEPALIVE", "off"), ("SYNAPSE40_MARK", "kept")] $ \dir env -> withMockService todaysService $ \port -> do
