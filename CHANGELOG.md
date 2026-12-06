@@ -1,5 +1,17 @@
 # Changelog for plexus-synapse
 
+## 4.2.1
+
+### Fixed
+
+- **A connection holder that cannot start says why.** When the local holder
+  (`synapse _hold`) cannot bind its socket, cannot open its log, or exits or
+  times out at startup, synapse prints
+  `synapse: could not start _hold for <socket>: <reason>` on stderr (with the
+  head of the holder's log when it exited) and makes the call directly.
+  Before, that failure was silent. The holder's socket path is made absolute
+  before the holder starts in `/`. test: `hold-test`.
+
 ## 4.2.0
 
 A call follows the files it reads (SYNAPSE-43, SYNAPSE-44).
